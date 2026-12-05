@@ -83,6 +83,7 @@ source_programmes = merged.findall(
 if alias_id not in channel_ids and source_channel is not None and source_programmes:
     alias_channel = deepcopy(source_channel)
     alias_channel.set("id", alias_id)
+    alias_channel.find("display-name").text = "TV5Monde France Belgium Switzerland Monaco"
     merged.insert(len(merged.findall("channel")), alias_channel)
     channel_ids.add(alias_id)
 
