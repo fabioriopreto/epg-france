@@ -94,6 +94,31 @@ if alias_id not in channel_ids and source_channel is not None and source_program
 
     print(f"TV5Monde alias added: {len(source_programmes)} programmes")
 
+# Alias Histoire TV
+
+source_id = "Histoire.fr"
+alias_id = "HistoireTV.fr@SD"
+
+source_channel = merged.find(f"channel[@id='{source_id}']")
+source_programmes = merged.findall(
+    f"programme[@channel='{source_id}']"
+)
+
+if alias_id not in channel_ids and source_channel is not None and source_programmes:
+    alias_channel = deepcopy(source_channel)
+    alias_channel.set("id", alias_id)
+    alias_channel.find("display-name").text = "Histoire TV"
+    merged.insert(len(merged.findall("channel")), alias_channel)
+    channel_ids.add(alias_id)
+
+    for programme in source_programmes:
+        alias_programme = deepcopy(programme)
+        alias_programme.set("channel", alias_id)
+        merged.append(alias_programme)
+        programme_count += 1
+
+    print(f"Histoire TV alias added: {len(source_programmes)} programmes")
+
 output = Path("public")
 output.mkdir(exist_ok=True)
 
