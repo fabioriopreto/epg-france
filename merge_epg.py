@@ -69,6 +69,31 @@ for root in roots:
 
     previous_ids.update(current_ids)
 
+# Alias TV5Monde France Belgique Suisse Monaco
+from copy import deepcopy
+
+source_id = "TV5Monde.fr"
+alias_id = "TV5MondeFranceBelgiumSwitzerlandMonaco.fr@SD"
+
+source_channel = merged.find(f"channel[@id='{source_id}']")
+source_programmes = merged.findall(
+    f"programme[@channel='{source_id}']"
+)
+
+if alias_id not in channel_ids and source_channel is not None and source_programmes:
+    alias_channel = deepcopy(source_channel)
+    alias_channel.set("id", alias_id)
+    merged.insert(len(merged.findall("channel")), alias_channel)
+    channel_ids.add(alias_id)
+
+    for programme in source_programmes:
+        alias_programme = deepcopy(programme)
+        alias_programme.set("channel", alias_id)
+        merged.append(alias_programme)
+        programme_count += 1
+
+    print(f"TV5Monde alias added: {len(source_programmes)} programmes")
+
 output = Path("public")
 output.mkdir(exist_ok=True)
 
