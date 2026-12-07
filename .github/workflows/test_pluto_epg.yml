@@ -1,4 +1,4 @@
-name: Test EPG Pluto TV - Comparaison Matt Huisman
+name: Test EPG Pluto TV - XML experimental
 
 on:
   workflow_dispatch:
@@ -11,7 +11,7 @@ jobs:
     timeout-minutes: 10
 
     steps:
-      - name: Compare Matt Huisman and Pluto TV API
+      - name: Compare and generate experimental Pluto EPG
         run: |
           python3 - <<'PY'
           import json
@@ -23,7 +23,7 @@ jobs:
           import urllib.parse
           import xml.etree.ElementTree as ET
           from datetime import datetime, timedelta, timezone
-
+          
           channels = {
               "60925a44f0350600075a1fdc": "Animaux",
               "611e7811eb9daf000764cbfd": "Aventure",
@@ -31,18 +31,18 @@ jobs:
               "611e771e2f5f180007002224": "Histoire",
               "680291e38e1ff89c2427aefd": "Voyages & Saveurs",
           }
-
+          
           now = datetime.now(timezone.utc)
           midnight = now.replace(
               hour=0, minute=0, second=0, microsecond=0
           )
           brasilia = timezone(timedelta(hours=-3))
-
+          
           def clean(value):
               if isinstance(value, str):
                   return " ".join(value.split())
               return ""
-
+          
           def normal(value):
               value = unicodedata.normalize(
                   "NFKD", clean(value).casefold()
@@ -52,30 +52,30 @@ jobs:
                   if not unicodedata.combining(c)
               )
               return re.sub(r"[\W_]+", " ", value).strip()
-
+          
           def iso(dt):
               return dt.isoformat(
                   timespec="milliseconds"
               ).replace("+00:00", "Z")
-
+          
           def parse_api(value):
               return datetime.fromisoformat(
                   value.replace("Z", "+00:00")
               )
-
+          
           def parse_xml(value):
               return datetime.strptime(
                   value, "%Y%m%d%H%M%S %z"
               )
-
+          
           def local(dt):
               return dt.astimezone(brasilia).strftime(
                   "%d/%m/%Y %H:%M:%S"
               )
-
+          
           def hours(delta):
               return round(delta.total_seconds() / 3600, 2)
-
+          
           def download(url):
               request = urllib.request.Request(
                   url,
@@ -85,17 +85,17 @@ jobs:
                   request, timeout=40
               ) as response:
                   data = response.read()
-
+          
               if data.startswith(b"\x1f\x8b"):
                   data = gzip.decompress(data)
-
+          
               return data
-
+          
           def placeholder(title, desc, duration, name):
               t = normal(title).replace("pluto tv", "").strip()
               d = normal(desc)
               n = normal(name)
-
+          
               return (
                   not t
                   or "no info available" in d
@@ -105,43 +105,43 @@ jobs:
                       and t == n
                   )
               )
-
+          
           def coverage(records):
               intervals = sorted(
                   (r["start"], r["stop"])
                   for r in records
                   if r["stop"] > now
               )
-
+          
               cursor = now
-
+          
               for start, stop in intervals:
                   if start > cursor:
                       break
                   cursor = max(cursor, stop)
-
+          
               latest = max(
                   (stop for start, stop in intervals),
                   default=now
               )
-
+          
               return (
                   hours(cursor - now),
                   hours(latest - now),
                   cursor
               )
-
+          
           print("PLUTO TV FRANCE - SOURCE COMPARISON")
           print("Test time (Brasilia):", local(now))
-
+          
           print("\nDownloading Matt Huisman EPG")
-
+          
           root = ET.fromstring(download(
               "https://i.mjh.nz/PlutoTV/fr.xml.gz"
           ))
-
+          
           generated = root.get("generated-ts")
-
+          
           if generated:
               try:
                   print(
@@ -152,34 +152,34 @@ jobs:
                   )
               except (ValueError, OverflowError):
                   pass
-
+          
           matt = {cid: [] for cid in channels}
-
+          
           for p in root.findall("programme"):
               cid = p.get("channel")
-
+          
               if cid not in channels:
                   continue
-
+          
               try:
                   start = parse_xml(p.get("start"))
                   stop = parse_xml(p.get("stop"))
               except (TypeError, ValueError):
                   continue
-
+          
               if stop <= now or stop <= start:
                   continue
-
+          
               title = clean(p.findtext("title"))
               subtitle = clean(p.findtext("sub-title"))
               desc = clean(p.findtext("desc"))
-
+          
               if placeholder(
                   title, desc, hours(stop - start),
                   channels[cid]
               ):
                   continue
-
+          
               matt[cid].append({
                   "start": start,
                   "stop": stop,
@@ -190,52 +190,52 @@ jobs:
                       "episode-num[@system='pluto']"
                   )),
               })
-
+          
           def get_api(cid, start, stop):
               params = urllib.parse.urlencode({
                   "start": iso(start),
                   "stop": iso(stop),
               })
-
+          
               url = (
                   "https://api.pluto.tv/v2/channels/"
                   + cid + "?" + params
               )
-
+          
               data = json.loads(download(url))
               records = []
               excluded = 0
-
+          
               for p in data.get("timelines", []):
                   try:
                       a = parse_api(p["start"])
                       b = parse_api(p["stop"])
                   except (KeyError, TypeError, ValueError):
                       continue
-
+          
                   if b <= now or b <= a:
                       continue
-
+          
                   ep = p.get("episode") or {}
-
+          
                   if not isinstance(ep, dict):
                       ep = {}
-
+          
                   title = clean(p.get("title"))
                   subtitle = clean(ep.get("name"))
                   desc = clean(ep.get("description"))
                   alternative = clean(p.get("description"))
-
+          
                   if not desc:
                       desc = alternative
-
+          
                   if placeholder(
                       title, desc, hours(b - a),
                       channels[cid]
                   ):
                       excluded += 1
                       continue
-
+          
                   records.append({
                       "start": a,
                       "stop": b,
@@ -245,24 +245,24 @@ jobs:
                       "alternative_desc": alternative,
                       "episode_id": clean(ep.get("_id") or ep.get("id")),
                   })
-
+          
               return records, excluded
-
+          
           def title_forms(r):
               return {
                   normal(r["title"]),
                   normal(r["title"] + " " + r["subtitle"])
               } - {""}
-
+          
           def compare(a, b):
               if not a or not b:
                   return
-
+          
               common_end = min(
                   max(r["stop"] for r in a),
                   max(r["stop"] for r in b)
               )
-
+          
               matched = 0
               titles = 0
               episodes = 0
@@ -270,101 +270,180 @@ jobs:
               episode_ids = 0
               unmatched = 0
               used = set()
-
+          
               for m in sorted(a, key=lambda r: r["start"]):
                   if m["stop"] > common_end:
                       continue
-
+          
                   candidates = []
-
+          
                   for i, p in enumerate(b):
                       if i in used:
                           continue
-
+          
                       start_diff = abs((
                           max(m["start"], now)
                           - max(p["start"], now)
                       ).total_seconds())
-
+          
                       stop_diff = abs((
                           m["stop"] - p["stop"]
                       ).total_seconds())
-
+          
                       if start_diff <= 60 and stop_diff <= 60:
                           candidates.append((
                               start_diff + stop_diff, i
                           ))
-
+          
                   if not candidates:
                       unmatched += 1
                       print("UNMATCHED MATT:", m["title"],
                             local(m["start"]))
                       continue
-
+          
                   _, index = min(candidates)
                   used.add(index)
                   p = b[index]
-
+          
                   matched += 1
-
+          
                   same_title = bool(
                       title_forms(m) & title_forms(p)
                   )
-
+          
                   same_episode = bool(
                       m["subtitle"] and p["subtitle"]
                       and normal(m["subtitle"])
                       == normal(p["subtitle"])
                   )
-
+          
                   same_desc = bool(
                       m["desc"] and p["desc"]
                       and normal(m["desc"])
                       == normal(p["desc"])
                   )
-
+          
                   same_id = bool(
                       m["episode_id"] and p["episode_id"]
                       and m["episode_id"] == p["episode_id"]
                   )
-
+          
                   titles += int(same_title)
                   episodes += int(same_episode)
                   descriptions += int(same_desc)
                   episode_ids += int(same_id)
-
+          
                   if not same_title:
                       print("TITLE DIFFERENCE:")
                       print("  Matt:", m["title"], m["subtitle"])
                       print("  API:", p["title"], p["subtitle"])
-
+          
                   if not same_desc:
                       print("DESCRIPTION DIFFERENCE:")
                       print("  Matt:", m["desc"][:180])
                       print("  API:", p["desc"][:180])
-
+          
                       if p.get("alternative_desc"):
                           print(
                               "  API alternative:",
                               p["alternative_desc"][:180]
                           )
-
+          
               print("Matched schedules:", matched)
               print("Unmatched Matt schedules:", unmatched)
               print("Matching titles:", titles, "/", matched)
               print("Matching subtitles:", episodes, "/", matched)
               print("Matching descriptions:", descriptions, "/", matched)
               print("Matching episode IDs:", episode_ids, "/", matched)
-
+          
+          
+          def extend_xml(cid, current, api, matt_end):
+              # First prototype: append only, never replace an original record.
+              if not current or matt_end <= now:
+                  return 0, "No continuous Matt coverage"
+              if not any(c.get("id") == cid for c in root.findall("channel")):
+                  return 0, "Channel definition missing"
+          
+              original = []
+              for node in root.findall("programme"):
+                  if node.get("channel") != cid:
+                      continue
+                  try:
+                      a = parse_xml(node.get("start"))
+                      b = parse_xml(node.get("stop"))
+                  except (ValueError, TypeError):
+                      return 0, "Invalid original XML date"
+                  if b <= a:
+                      return 0, "Invalid original interval"
+                  original.append((a, b))
+          
+              if not original or max(b for a, b in original) != matt_end:
+                  return 0, "Original records extend beyond specific coverage"
+          
+              future = sorted((max(a, now), b) for a, b in original if b > now)
+              cursor = now
+              for a, b in future:
+                  if a != cursor:
+                      return 0, "Original schedule contains a gap or overlap"
+                  cursor = b
+          
+              # Require all overlapping original programmes to have matching titles
+              # and both timestamps within the comparison tolerance.
+              used = set()
+              for m in current:
+                  matches = [
+                      i for i, r in enumerate(api)
+                      if i not in used
+                      and abs((max(m["start"], now) -
+                               max(r["start"], now)).total_seconds()) <= 60
+                      and abs((m["stop"] - r["stop"]).total_seconds()) <= 60
+                      and title_forms(m) & title_forms(r)
+                  ]
+                  if len(matches) != 1:
+                      return 0, "Original schedule not uniquely confirmed by API"
+                  used.add(matches[0])
+          
+              extra = sorted(
+                  (r for r in api if r["stop"] > matt_end),
+                  key=lambda r: (r["start"], r["stop"])
+              )
+              cursor = matt_end
+              pending = []
+          
+              for r in extra:
+                  a, b = r["start"], r["stop"]
+                  if a != cursor or b <= a or a.microsecond or b.microsecond:
+                      return 0, "Additional schedule contains a gap, overlap or fractional seconds"
+                  node = ET.Element("programme", {
+                      "channel": cid,
+                      "start": a.astimezone(timezone.utc).strftime("%Y%m%d%H%M%S +0000"),
+                      "stop": b.astimezone(timezone.utc).strftime("%Y%m%d%H%M%S +0000"),
+                  })
+                  ET.SubElement(node, "title").text = r["title"]
+                  if r["subtitle"]:
+                      ET.SubElement(node, "sub-title").text = r["subtitle"]
+                  if r["desc"]:
+                      ET.SubElement(node, "desc").text = r["desc"]
+                  pending.append(node)
+                  cursor = b
+          
+              if not pending:
+                  return 0, "No additional programmes"
+          
+              root.extend(pending)
+              return len(pending), "Continuous extension ends: " + local(cursor)
+          
+          
           summary = []
-
+          added_total = 0
+          
           for cid, name in channels.items():
               print("\n" + "=" * 65)
               print("CHANNEL:", name)
-
+          
               current = matt[cid]
               matt_hours, matt_horizon, matt_end = coverage(current)
-
+          
               print("\nMATT HUISMAN")
               print("Future programmes:", len(current))
               print("Continuous future hours:", matt_hours)
@@ -372,9 +451,9 @@ jobs:
               print("Continuous coverage ends:", local(matt_end))
               print("Missing descriptions:",
                     sum(not r["desc"] for r in current))
-
+          
               options = []
-
+          
               windows = [
                   ("Original method", now,
                    now + timedelta(hours=72)),
@@ -382,71 +461,75 @@ jobs:
                    midnight + timedelta(days=4)
                    - timedelta(milliseconds=1)),
               ]
-
+          
               for label, start, stop in windows:
                   try:
                       records, excluded = get_api(
                           cid, start, stop
                       )
-
+          
                       duration, horizon, end = coverage(records)
-
+          
                       print("\nAPI METHOD:", label)
                       print("Specific records:", len(records))
                       print("Generic records excluded:", excluded)
                       print("Continuous future hours:", duration)
                       print("Future horizon hours:", horizon)
-
+          
                       options.append((
                           duration, label, records
                       ))
-
+          
                   except Exception as error:
                       print("API ERROR:", label, str(error))
-
+          
                   finally:
                       time.sleep(1)
-
+          
               if not options:
                   print("NO API DATA - KEEP MATT SOURCE")
                   summary.append((name, matt_hours, None, None))
                   continue
-
+          
               _, method, api = max(
                   options, key=lambda x: x[0]
               )
-
+          
               api_hours, api_horizon, api_end = coverage(api)
               gain = round(api_hours - matt_hours, 2)
-
+          
               print("\nSELECTED API METHOD:", method)
               print("API continuous future hours:", api_hours)
               print("API continuous coverage ends:", local(api_end))
               print("Coverage difference (hours):", gain)
               print("Missing API descriptions:",
                     sum(not r["desc"] for r in api))
-
+          
               print("\nMETADATA COMPARISON")
               compare(current, api)
-
+          
               print("\nAPI PROGRAMMES BEYOND MATT COVERAGE")
-
+          
               for r in sorted(api, key=lambda r: r["start"]):
                   if r["stop"] <= matt_end:
                       continue
-
+          
                   print(local(r["start"]), "-", local(r["stop"]))
                   print("Title:", r["title"])
                   print("Episode:", r["subtitle"])
                   print("Description:", r["desc"][:180])
-
+          
+              added, message = extend_xml(cid, current, api, matt_end)
+              added_total += added
+              print("EXPERIMENTAL XML:", name, "| Added:", added, "|", message)
+          
               summary.append((
                   name, matt_hours, api_hours, gain
               ))
-
+          
           print("\n" + "=" * 65)
           print("FINAL COMPARISON - CONTINUOUS FUTURE HOURS")
-
+          
           for name, m, a, gain in summary:
               print(
                   name,
@@ -454,6 +537,24 @@ jobs:
                   "| API:", a, "h",
                   "| Difference:", gain, "h"
               )
-
-          print("TEST COMPLETED - NO EPG FILES MODIFIED")
+          
+          print("Total added programmes:", added_total)
+          # Serialise the original tree plus new records. No public deployment.
+          xml_data = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+          ET.fromstring(xml_data)
+          with open("pluto_fr_experimental.xml", "wb") as f:
+              f.write(xml_data)
+          with gzip.open("pluto_fr_experimental.xml.gz", "wb") as f:
+              f.write(xml_data)
+          print("TEST COMPLETED - LOCAL EXPERIMENTAL FILES ONLY")
           PY
+
+      - name: Upload experimental XML
+        uses: actions/upload-artifact@v4
+        with:
+          name: pluto-fr-experimental
+          path: |
+            pluto_fr_experimental.xml
+            pluto_fr_experimental.xml.gz
+          if-no-files-found: error
+          retention-days: 3
