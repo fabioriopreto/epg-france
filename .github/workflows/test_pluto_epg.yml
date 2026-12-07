@@ -117,6 +117,51 @@ jobs:
 
           headers["Authorization"] = "Bearer " + token
 
+                    # Diagnose available channels
+          catalogue = fetch(
+              "https://service-channels.clusters.pluto.tv/v2/guide/channels",
+              {
+                  "channelIds": "",
+                  "offset": "0",
+                  "limit": "1000",
+                  "sort": "number:asc",
+              },
+              headers
+          )
+
+          print("\nCHANNEL CATALOGUE DIAGNOSTIC")
+          print("Response type:", type(catalogue).__name__)
+
+          if isinstance(catalogue, dict):
+              print("Response keys:", list(catalogue.keys()))
+
+          available = (
+              catalogue.get("data", [])
+              if isinstance(catalogue, dict)
+              else catalogue
+          )
+
+          print("Available channels:", len(available))
+
+          available_ids = set()
+
+          for entry in available:
+              cid = entry.get("id") or entry.get("_id")
+              available_ids.add(cid)
+
+              print(
+                  "Channel:", entry.get("name"),
+                  "| ID:", cid
+              )
+
+          print("\nFRENCH CHANNELS AVAILABILITY")
+
+          for cid, name in channels.items():
+              print(
+                  name, ":",
+                  "FOUND" if cid in available_ids else "NOT FOUND"
+              )
+
           endpoint = (
               "https://service-channels.clusters.pluto.tv"
               "/v2/guide/timelines"
