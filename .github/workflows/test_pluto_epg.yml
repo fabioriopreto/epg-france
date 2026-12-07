@@ -84,6 +84,76 @@ jobs:
 
                   programmes = data.get("timelines", [])
 
+                  # Programme metadata quality test
+                  titles = set()
+                  missing_titles = 0
+                  missing_descriptions = 0
+                  long_programmes = 0
+                  durations = []
+
+                  def clean(value):
+                      if isinstance(value, str):
+                          return " ".join(value.split())
+                      return ""
+
+                  print("\nPROGRAMME DETAILS")
+
+                  for programme in programmes:
+                      episode = programme.get("episode") or {}
+
+                      if not isinstance(episode, dict):
+                          episode = {}
+
+                      title = clean(programme.get("title"))
+                      episode_name = clean(episode.get("name"))
+                      description = clean(episode.get("description"))
+
+                      if not description:
+                          description = clean(programme.get("description"))
+
+                      if title:
+                          titles.add(title)
+                      else:
+                          missing_titles += 1
+
+                      if not description:
+                          missing_descriptions += 1
+
+                      try:
+                          start = parse(programme["start"])
+                          stop = parse(programme["stop"])
+                          duration = (stop - start).total_seconds() / 60
+                      except (KeyError, ValueError, TypeError):
+                          continue
+
+                      if duration <= 0:
+                          continue
+
+                      durations.append(duration)
+
+                      if duration >= 120:
+                          long_programmes += 1
+
+                      print("-" * 50)
+                      print("Start:", local(start))
+                      print("End:", local(stop))
+                      print("Duration (minutes):", round(duration, 1))
+                      print("Title:", title or "[MISSING]")
+                      print("Episode:", episode_name or "[NONE]")
+                      print("Description:", description[:180] or "[MISSING]")
+
+                  print("\nMETADATA QUALITY SUMMARY")
+                  print("Distinct titles:", len(titles))
+                  print("Missing titles:", missing_titles)
+                  print("Missing descriptions:", missing_descriptions)
+                  print("Programmes of 120+ minutes:", long_programmes)
+
+                  if durations:
+                      print("Shortest (minutes):", round(min(durations), 1))
+                      print("Longest (minutes):", round(max(durations), 1))
+                      print("Average (minutes):",
+                            round(sum(durations) / len(durations), 1))
+
                   intervals = set()
 
                   for programme in programmes:
