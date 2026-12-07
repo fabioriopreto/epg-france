@@ -85,6 +85,7 @@ jobs:
               "Accept-Language": "fr-FR,fr;q=0.9",
               "Origin": "https://pluto.tv",
               "Referer": "https://pluto.tv/",
+              "X-Forwarded-For": "193.169.64.141",
           }
 
           print("PLUTO FOR CHANNELS - EPG TEST")
