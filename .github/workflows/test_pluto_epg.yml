@@ -1,4 +1,4 @@
-name: Test EPG Pluto TV - Methode Pluto for Channels
+name: Test EPG Pluto TV - Comparaison Matt Huisman
 
 on:
   workflow_dispatch:
@@ -11,14 +11,17 @@ jobs:
     timeout-minutes: 10
 
     steps:
-      - name: Test alternative Pluto TV API
+      - name: Compare Matt Huisman and Pluto TV API
         run: |
           python3 - <<'PY'
           import json
           import time
-          import uuid
+          import gzip
+          import re
+          import unicodedata
           import urllib.request
           import urllib.parse
+          import xml.etree.ElementTree as ET
           from datetime import datetime, timedelta, timezone
 
           channels = {
@@ -30,19 +33,39 @@ jobs:
           }
 
           now = datetime.now(timezone.utc)
-          first = now.replace(
-              minute=0, second=0, microsecond=0
+          midnight = now.replace(
+              hour=0, minute=0, second=0, microsecond=0
           )
           brasilia = timezone(timedelta(hours=-3))
+
+          def clean(value):
+              if isinstance(value, str):
+                  return " ".join(value.split())
+              return ""
+
+          def normal(value):
+              value = unicodedata.normalize(
+                  "NFKD", clean(value).casefold()
+              )
+              value = "".join(
+                  c for c in value
+                  if not unicodedata.combining(c)
+              )
+              return re.sub(r"[\W_]+", " ", value).strip()
 
           def iso(dt):
               return dt.isoformat(
                   timespec="milliseconds"
               ).replace("+00:00", "Z")
 
-          def parse(dt):
+          def parse_api(value):
               return datetime.fromisoformat(
-                  dt.replace("Z", "+00:00")
+                  value.replace("Z", "+00:00")
+              )
+
+          def parse_xml(value):
+              return datetime.strptime(
+                  value, "%Y%m%d%H%M%S %z"
               )
 
           def local(dt):
@@ -53,261 +76,384 @@ jobs:
           def hours(delta):
               return round(delta.total_seconds() / 3600, 2)
 
-          def clean(value):
-              if isinstance(value, str):
-                  return " ".join(value.split())
-              return ""
-
-          def normal(value):
-              return clean(value).casefold().replace(
-                  "pluto tv", ""
-              ).strip()
-
-          def fetch(url, params, headers):
-              query = urllib.parse.urlencode(params)
+          def download(url):
               request = urllib.request.Request(
-                  url + "?" + query,
-                  headers=headers
+                  url,
+                  headers={"User-Agent": "EPG-France-Test/1.0"}
               )
-
               with urllib.request.urlopen(
-                  request, timeout=30
+                  request, timeout=40
               ) as response:
-                  return json.load(response)
+                  data = response.read()
 
-          headers = {
-              "User-Agent": (
-                  "Mozilla/5.0 (X11; Linux x86_64) "
-                  "AppleWebKit/537.36 Chrome/122.0.0.0 "
-                  "Safari/537.36"
-              ),
-              "Accept": "application/json",
-              "Accept-Language": "fr-FR,fr;q=0.9",
-              "Origin": "https://pluto.tv",
-              "Referer": "https://pluto.tv/",
-              "X-Forwarded-For": "193.169.64.141",
-          }
+              if data.startswith(b"\x1f\x8b"):
+                  data = gzip.decompress(data)
 
-          print("PLUTO FOR CHANNELS - EPG TEST")
-          print("Test time (Brasilia):", local(now))
+              return data
 
-          boot_params = {
-              "appName": "web",
-              "appVersion": "8.0.0-111b2b9dc00bd0bea9030b30662159ed9e7c8bc6",
-              "deviceVersion": "122.0.0",
-              "deviceModel": "web",
-              "deviceMake": "chrome",
-              "deviceType": "web",
-              "clientID": str(uuid.uuid4()),
-              "clientModelNumber": "1.0.0",
-              "serverSideAds": "false",
-          }
+          def placeholder(title, desc, duration, name):
+              t = normal(title).replace("pluto tv", "").strip()
+              d = normal(desc)
+              n = normal(name)
 
-          boot = fetch(
-              "https://boot.pluto.tv/v4/start",
-              boot_params,
-              headers
-          )
-
-          token = boot.get("sessionToken")
-
-          if not token:
-              raise SystemExit("No session token received")
-
-          print("Session token received successfully")
-
-          headers["Authorization"] = "Bearer " + token
-
-                    # Diagnose available channels
-          catalogue = fetch(
-              "https://service-channels.clusters.pluto.tv/v2/guide/channels",
-              {
-                  "channelIds": "",
-                  "offset": "0",
-                  "limit": "1000",
-                  "sort": "number:asc",
-              },
-              headers
-          )
-
-          print("\nCHANNEL CATALOGUE DIAGNOSTIC")
-          print("Response type:", type(catalogue).__name__)
-
-          if isinstance(catalogue, dict):
-              print("Response keys:", list(catalogue.keys()))
-
-          available = (
-              catalogue.get("data", [])
-              if isinstance(catalogue, dict)
-              else catalogue
-          )
-
-          print("Available channels:", len(available))
-
-          available_ids = set()
-
-          for entry in available:
-              cid = entry.get("id") or entry.get("_id")
-              available_ids.add(cid)
-
-              print(
-                  "Channel:", entry.get("name"),
-                  "| ID:", cid
+              return (
+                  not t
+                  or "no info available" in d
+                  or "no information available" in d
+                  or (
+                      duration >= 6
+                      and t == n
+                  )
               )
 
-          print("\nFRENCH CHANNELS AVAILABILITY")
-
-          for cid, name in channels.items():
-              print(
-                  name, ":",
-                  "FOUND" if cid in available_ids else "NOT FOUND"
+          def coverage(records):
+              intervals = sorted(
+                  (r["start"], r["stop"])
+                  for r in records
+                  if r["stop"] > now
               )
-
-          endpoint = (
-              "https://service-channels.clusters.pluto.tv"
-              "/v2/guide/timelines"
-          )
-
-          records = {cid: set() for cid in channels}
-          generic = {cid: 0 for cid in channels}
-          invalid = {cid: 0 for cid in channels}
-          errors = 0
-
-          for block in range(6):
-              start = first + timedelta(hours=12 * block)
-
-              print("\n" + "=" * 65)
-              print("BLOCK:", block + 1, "/ 6")
-              print("Requested start:", local(start))
-              print("Requested duration: 12 hours")
-
-              params = {
-                  "start": iso(start),
-                  "duration": "720",
-                  "channelIds": ",".join(channels),
-              }
-
-              try:
-                  data = fetch(endpoint, params, headers)
-                  entries = data.get("data", [])
-
-                  print("Channel entries received:", len(entries))
-
-                  for entry in entries:
-                      cid = entry.get("channelId")
-
-                      if cid not in channels:
-                          continue
-
-                      programmes = entry.get("timelines", [])
-                      print(channels[cid], ":", len(programmes),
-                            "records received")
-
-                      for p in programmes:
-                          try:
-                              a = parse(p["start"])
-                              b = parse(p["stop"])
-
-                              if b <= a:
-                                  raise ValueError("Invalid interval")
-
-                          except (KeyError, TypeError, ValueError):
-                              invalid[cid] += 1
-                              continue
-
-                          episode = p.get("episode") or {}
-
-                          if not isinstance(episode, dict):
-                              episode = {}
-
-                          title = clean(p.get("title"))
-                          subtitle = clean(episode.get("name"))
-                          desc = clean(episode.get("description"))
-
-                          if not desc:
-                              desc = clean(p.get("description"))
-
-                          placeholder = (
-                              not title
-                              or "no info available" in desc.casefold()
-                              or "no information available" in desc.casefold()
-                              or (
-                                  normal(title) == normal(channels[cid])
-                                  and (
-                                      not desc
-                                      or hours(b - a) >= 6
-                                  )
-                              )
-                          )
-
-                          if placeholder:
-                              generic[cid] += 1
-                              continue
-
-                          records[cid].add((
-                              a, b, title, subtitle, desc
-                          ))
-
-              except Exception as error:
-                  errors += 1
-                  print("API ERROR:", type(error).__name__,
-                        str(error))
-
-              finally:
-                  time.sleep(2)
-
-          print("\n" + "=" * 65)
-          print("FINAL RESULTS - SPECIFIC PROGRAMMING")
-
-          success = 0
-
-          for cid, name in channels.items():
-              items = sorted(records[cid])
-
-              intervals = sorted(set(
-                  (a, b)
-                  for a, b, title, sub, desc in items
-                  if b > now
-              ))
 
               cursor = now
 
-              for a, b in intervals:
-                  if a > cursor:
+              for start, stop in intervals:
+                  if start > cursor:
                       break
-                  cursor = max(cursor, b)
+                  cursor = max(cursor, stop)
 
               latest = max(
-                  (b for a, b in intervals),
+                  (stop for start, stop in intervals),
                   default=now
               )
 
-              continuous = hours(cursor - now)
-              horizon = max(0, hours(latest - now))
+              return (
+                  hours(cursor - now),
+                  hours(latest - now),
+                  cursor
+              )
 
-              print("\nCHANNEL:", name)
-              print("Specific records:", len(items))
-              print("Generic records excluded:", generic[cid])
-              print("Invalid records:", invalid[cid])
-              print("Continuous future hours:", continuous)
-              print("Future horizon hours:", horizon)
+          print("PLUTO TV FRANCE - SOURCE COMPARISON")
+          print("Test time (Brasilia):", local(now))
 
-              if continuous > 0:
-                  success += 1
+          print("\nDownloading Matt Huisman EPG")
 
-              if items:
-                  print("Last specific programmes:")
+          root = ET.fromstring(download(
+              "https://i.mjh.nz/PlutoTV/fr.xml.gz"
+          ))
 
-                  for a, b, title, sub, desc in items[-5:]:
-                      print(local(a), "-", local(b))
-                      print("Title:", title)
-                      print("Episode:", sub)
-                      print("Description:", desc[:180])
+          generated = root.get("generated-ts")
 
-          print("\nRequest errors:", errors)
-          print("Channels with continuous EPG:", success, "/ 5")
+          if generated:
+              try:
+                  print(
+                      "Matt EPG generated:",
+                      local(datetime.fromtimestamp(
+                          int(generated), timezone.utc
+                      ))
+                  )
+              except (ValueError, OverflowError):
+                  pass
+
+          matt = {cid: [] for cid in channels}
+
+          for p in root.findall("programme"):
+              cid = p.get("channel")
+
+              if cid not in channels:
+                  continue
+
+              try:
+                  start = parse_xml(p.get("start"))
+                  stop = parse_xml(p.get("stop"))
+              except (TypeError, ValueError):
+                  continue
+
+              if stop <= now or stop <= start:
+                  continue
+
+              title = clean(p.findtext("title"))
+              subtitle = clean(p.findtext("sub-title"))
+              desc = clean(p.findtext("desc"))
+
+              if placeholder(
+                  title, desc, hours(stop - start),
+                  channels[cid]
+              ):
+                  continue
+
+              matt[cid].append({
+                  "start": start,
+                  "stop": stop,
+                  "title": title,
+                  "subtitle": subtitle,
+                  "desc": desc,
+                  "episode_id": clean(p.findtext(
+                      "episode-num[@system='pluto']"
+                  )),
+              })
+
+          def get_api(cid, start, stop):
+              params = urllib.parse.urlencode({
+                  "start": iso(start),
+                  "stop": iso(stop),
+              })
+
+              url = (
+                  "https://api.pluto.tv/v2/channels/"
+                  + cid + "?" + params
+              )
+
+              data = json.loads(download(url))
+              records = []
+              excluded = 0
+
+              for p in data.get("timelines", []):
+                  try:
+                      a = parse_api(p["start"])
+                      b = parse_api(p["stop"])
+                  except (KeyError, TypeError, ValueError):
+                      continue
+
+                  if b <= now or b <= a:
+                      continue
+
+                  ep = p.get("episode") or {}
+
+                  if not isinstance(ep, dict):
+                      ep = {}
+
+                  title = clean(p.get("title"))
+                  subtitle = clean(ep.get("name"))
+                  desc = clean(ep.get("description"))
+                  alternative = clean(p.get("description"))
+
+                  if not desc:
+                      desc = alternative
+
+                  if placeholder(
+                      title, desc, hours(b - a),
+                      channels[cid]
+                  ):
+                      excluded += 1
+                      continue
+
+                  records.append({
+                      "start": a,
+                      "stop": b,
+                      "title": title,
+                      "subtitle": subtitle,
+                      "desc": desc,
+                      "alternative_desc": alternative,
+                      "episode_id": clean(ep.get("_id") or ep.get("id")),
+                  })
+
+              return records, excluded
+
+          def title_forms(r):
+              return {
+                  normal(r["title"]),
+                  normal(r["title"] + " " + r["subtitle"])
+              } - {""}
+
+          def compare(a, b):
+              if not a or not b:
+                  return
+
+              common_end = min(
+                  max(r["stop"] for r in a),
+                  max(r["stop"] for r in b)
+              )
+
+              matched = 0
+              titles = 0
+              episodes = 0
+              descriptions = 0
+              episode_ids = 0
+              unmatched = 0
+              used = set()
+
+              for m in sorted(a, key=lambda r: r["start"]):
+                  if m["stop"] > common_end:
+                      continue
+
+                  candidates = []
+
+                  for i, p in enumerate(b):
+                      if i in used:
+                          continue
+
+                      start_diff = abs((
+                          max(m["start"], now)
+                          - max(p["start"], now)
+                      ).total_seconds())
+
+                      stop_diff = abs((
+                          m["stop"] - p["stop"]
+                      ).total_seconds())
+
+                      if start_diff <= 60 and stop_diff <= 60:
+                          candidates.append((
+                              start_diff + stop_diff, i
+                          ))
+
+                  if not candidates:
+                      unmatched += 1
+                      print("UNMATCHED MATT:", m["title"],
+                            local(m["start"]))
+                      continue
+
+                  _, index = min(candidates)
+                  used.add(index)
+                  p = b[index]
+
+                  matched += 1
+
+                  same_title = bool(
+                      title_forms(m) & title_forms(p)
+                  )
+
+                  same_episode = bool(
+                      m["subtitle"] and p["subtitle"]
+                      and normal(m["subtitle"])
+                      == normal(p["subtitle"])
+                  )
+
+                  same_desc = bool(
+                      m["desc"] and p["desc"]
+                      and normal(m["desc"])
+                      == normal(p["desc"])
+                  )
+
+                  same_id = bool(
+                      m["episode_id"] and p["episode_id"]
+                      and m["episode_id"] == p["episode_id"]
+                  )
+
+                  titles += int(same_title)
+                  episodes += int(same_episode)
+                  descriptions += int(same_desc)
+                  episode_ids += int(same_id)
+
+                  if not same_title:
+                      print("TITLE DIFFERENCE:")
+                      print("  Matt:", m["title"], m["subtitle"])
+                      print("  API:", p["title"], p["subtitle"])
+
+                  if not same_desc:
+                      print("DESCRIPTION DIFFERENCE:")
+                      print("  Matt:", m["desc"][:180])
+                      print("  API:", p["desc"][:180])
+
+                      if p.get("alternative_desc"):
+                          print(
+                              "  API alternative:",
+                              p["alternative_desc"][:180]
+                          )
+
+              print("Matched schedules:", matched)
+              print("Unmatched Matt schedules:", unmatched)
+              print("Matching titles:", titles, "/", matched)
+              print("Matching subtitles:", episodes, "/", matched)
+              print("Matching descriptions:", descriptions, "/", matched)
+              print("Matching episode IDs:", episode_ids, "/", matched)
+
+          summary = []
+
+          for cid, name in channels.items():
+              print("\n" + "=" * 65)
+              print("CHANNEL:", name)
+
+              current = matt[cid]
+              matt_hours, matt_horizon, matt_end = coverage(current)
+
+              print("\nMATT HUISMAN")
+              print("Future programmes:", len(current))
+              print("Continuous future hours:", matt_hours)
+              print("Future horizon hours:", matt_horizon)
+              print("Continuous coverage ends:", local(matt_end))
+              print("Missing descriptions:",
+                    sum(not r["desc"] for r in current))
+
+              options = []
+
+              windows = [
+                  ("Original method", now,
+                   now + timedelta(hours=72)),
+                  ("IPTV-org method", midnight,
+                   midnight + timedelta(days=4)
+                   - timedelta(milliseconds=1)),
+              ]
+
+              for label, start, stop in windows:
+                  try:
+                      records, excluded = get_api(
+                          cid, start, stop
+                      )
+
+                      duration, horizon, end = coverage(records)
+
+                      print("\nAPI METHOD:", label)
+                      print("Specific records:", len(records))
+                      print("Generic records excluded:", excluded)
+                      print("Continuous future hours:", duration)
+                      print("Future horizon hours:", horizon)
+
+                      options.append((
+                          duration, label, records
+                      ))
+
+                  except Exception as error:
+                      print("API ERROR:", label, str(error))
+
+                  finally:
+                      time.sleep(1)
+
+              if not options:
+                  print("NO API DATA - KEEP MATT SOURCE")
+                  summary.append((name, matt_hours, None, None))
+                  continue
+
+              _, method, api = max(
+                  options, key=lambda x: x[0]
+              )
+
+              api_hours, api_horizon, api_end = coverage(api)
+              gain = round(api_hours - matt_hours, 2)
+
+              print("\nSELECTED API METHOD:", method)
+              print("API continuous future hours:", api_hours)
+              print("API continuous coverage ends:", local(api_end))
+              print("Coverage difference (hours):", gain)
+              print("Missing API descriptions:",
+                    sum(not r["desc"] for r in api))
+
+              print("\nMETADATA COMPARISON")
+              compare(current, api)
+
+              print("\nAPI PROGRAMMES BEYOND MATT COVERAGE")
+
+              for r in sorted(api, key=lambda r: r["start"]):
+                  if r["stop"] <= matt_end:
+                      continue
+
+                  print(local(r["start"]), "-", local(r["stop"]))
+                  print("Title:", r["title"])
+                  print("Episode:", r["subtitle"])
+                  print("Description:", r["desc"][:180])
+
+              summary.append((
+                  name, matt_hours, api_hours, gain
+              ))
+
+          print("\n" + "=" * 65)
+          print("FINAL COMPARISON - CONTINUOUS FUTURE HOURS")
+
+          for name, m, a, gain in summary:
+              print(
+                  name,
+                  "| Matt:", m, "h",
+                  "| API:", a, "h",
+                  "| Difference:", gain, "h"
+              )
+
           print("TEST COMPLETED - NO EPG FILES MODIFIED")
-
-          if success == 0:
-              raise SystemExit(1)
           PY
