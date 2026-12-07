@@ -1,4 +1,4 @@
-name: Test EPG Pluto TV - 72 heures
+name: Test EPG Pluto TV - Methode IPTV-org
 
 on:
   workflow_dispatch:
@@ -8,10 +8,10 @@ permissions: {}
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 12
 
     steps:
-      - name: Test Pluto TV API
+      - name: Compare Pluto TV EPG methods
         run: |
           python3 - <<'PY'
           import json
@@ -29,36 +29,43 @@ jobs:
           }
 
           now = datetime.now(timezone.utc)
-          end = now + timedelta(hours=72)
+          midnight = now.replace(
+              hour=0, minute=0, second=0, microsecond=0
+          )
           brasilia = timezone(timedelta(hours=-3))
 
           def iso(dt):
-              return dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+              return dt.isoformat(
+                  timespec="milliseconds"
+              ).replace("+00:00", "Z")
 
           def parse(dt):
-              return datetime.fromisoformat(dt.replace("Z", "+00:00"))
+              return datetime.fromisoformat(
+                  dt.replace("Z", "+00:00")
+              )
 
           def local(dt):
-              return dt.astimezone(brasilia).strftime("%d/%m/%Y %H:%M:%S")
+              return dt.astimezone(brasilia).strftime(
+                  "%d/%m/%Y %H:%M:%S"
+              )
 
           def hours(delta):
               return round(delta.total_seconds() / 3600, 2)
 
-          print("PLUTO TV FRANCE - EPG TEST")
-          print("Requested duration: 72 hours")
-          print("Test time (Brasilia):", local(now))
-          print("Requested end:", local(end))
+          def clean(value):
+              if isinstance(value, str):
+                  return " ".join(value.split())
+              return ""
 
-          success = 0
+          def normal(value):
+              return clean(value).casefold().replace(
+                  "pluto tv", ""
+              ).strip()
 
-          for name, channel_id in channels.items():
-              print("\n" + "=" * 60)
-              print("CHANNEL:", name)
-              print("ID:", channel_id)
-
+          def fetch(channel_id, start, stop):
               params = urllib.parse.urlencode({
-                  "start": iso(now),
-                  "stop": iso(end),
+                  "start": iso(start),
+                  "stop": iso(stop),
               })
 
               url = (
@@ -66,167 +73,209 @@ jobs:
                   + channel_id + "?" + params
               )
 
-              try:
-                  request = urllib.request.Request(
-                      url,
-                      headers={
-                          "User-Agent": "EPG-France-Test/1.0",
-                          "Accept": "application/json",
-                      },
+              request = urllib.request.Request(
+                  url,
+                  headers={
+                      "User-Agent": "EPG-France-Test/1.0",
+                      "Accept": "application/json",
+                  },
+              )
+
+              with urllib.request.urlopen(
+                  request, timeout=20
+              ) as response:
+                  data = json.load(response)
+
+              return data.get("timelines", [])
+
+          def analyse(programmes, channel_name):
+              specific = []
+              generic = 0
+              invalid = 0
+
+              for p in programmes:
+                  try:
+                      start = parse(p["start"])
+                      stop = parse(p["stop"])
+
+                      if stop <= start:
+                          raise ValueError("Invalid interval")
+
+                  except (KeyError, TypeError, ValueError):
+                      invalid += 1
+                      continue
+
+                  episode = p.get("episode") or {}
+
+                  if not isinstance(episode, dict):
+                      episode = {}
+
+                  title = clean(p.get("title"))
+                  subtitle = clean(episode.get("name"))
+
+                  desc = clean(episode.get("description"))
+                  if not desc:
+                      desc = clean(p.get("description"))
+
+                  duration = hours(stop - start)
+
+                  placeholder = (
+                      not title
+                      or "no info available" in desc.casefold()
+                      or "no information available" in desc.casefold()
+                      or (
+                          duration >= 6
+                          and normal(title) == normal(channel_name)
+                      )
                   )
 
-                  with urllib.request.urlopen(request, timeout=30) as response:
-                      data = json.load(response)
-
-                  if not isinstance(data, dict):
-                      print("Unexpected API response.")
+                  if placeholder:
+                      generic += 1
                       continue
 
-                  programmes = data.get("timelines", [])
+                  specific.append((
+                      start, stop, title, subtitle
+                  ))
 
-                  # Programme metadata quality test
-                  titles = set()
-                  missing_titles = 0
-                  missing_descriptions = 0
-                  long_programmes = 0
-                  durations = []
+              return specific, generic, invalid
 
-                  def clean(value):
-                      if isinstance(value, str):
-                          return " ".join(value.split())
-                      return ""
+          def coverage(records):
+              intervals = sorted(set(
+                  (start, stop)
+                  for start, stop, title, subtitle in records
+                  if stop > now
+              ))
 
-                  print("\nPROGRAMME DETAILS")
+              cursor = now
 
-                  for programme in programmes:
-                      episode = programme.get("episode") or {}
+              for start, stop in intervals:
+                  if start > cursor:
+                      break
+                  cursor = max(cursor, stop)
 
-                      if not isinstance(episode, dict):
-                          episode = {}
+              latest = max(
+                  (stop for start, stop in intervals),
+                  default=now
+              )
 
-                      title = clean(programme.get("title"))
-                      episode_name = clean(episode.get("name"))
-                      description = clean(episode.get("description"))
+              return (
+                  max(0, hours(cursor - now)),
+                  max(0, hours(latest - now))
+              )
 
-                      if not description:
-                          description = clean(programme.get("description"))
+          def report(records):
+              records = sorted(set(records))
+              continuous, horizon = coverage(records)
 
-                      if title:
-                          titles.add(title)
+              print("Specific records:", len(records))
+              print("Specific continuous future hours:", continuous)
+              print("Specific future horizon hours:", horizon)
+
+              if records:
+                  latest = max(p[1] for p in records)
+                  print("Last specific programme ends:", local(latest))
+
+                  print("LAST SPECIFIC PROGRAMMES:")
+
+                  for start, stop, title, subtitle in records[-3:]:
+                      print(
+                          local(start), "-", local(stop),
+                          "|", title, "|", subtitle
+                      )
+
+              return continuous, horizon
+
+          print("PLUTO TV FRANCE - COMPARATIVE TEST")
+          print("Test time (Brasilia):", local(now))
+          print("Calendar timezone: UTC")
+
+          results = []
+          errors = 0
+
+          for name, channel_id in channels.items():
+              print("\n" + "=" * 65)
+              print("CHANNEL:", name)
+
+              windows = [
+                  (
+                      "Original method - 72 hours",
+                      now,
+                      now + timedelta(hours=72)
+                  )
+              ]
+
+              for day in range(3):
+                  start = midnight + timedelta(days=day)
+                  stop = (
+                      start + timedelta(days=4)
+                      - timedelta(milliseconds=1)
+                  )
+
+                  windows.append((
+                      f"IPTV-org method - day {day}",
+                      start,
+                      stop
+                  ))
+
+              baseline = []
+              combined = []
+
+              for label, start, stop in windows:
+                  print("\n" + "-" * 55)
+                  print("METHOD:", label)
+                  print("Requested start:", local(start))
+                  print("Requested stop:", local(stop))
+
+                  try:
+                      programmes = fetch(
+                          channel_id, start, stop
+                      )
+
+                      specific, generic, invalid = analyse(
+                          programmes, name
+                      )
+
+                      print("Records received:", len(programmes))
+                      print("Generic records excluded:", generic)
+                      print("Invalid records:", invalid)
+
+                      report(specific)
+
+                      if label.startswith("Original"):
+                          baseline.extend(specific)
                       else:
-                          missing_titles += 1
+                          combined.extend(specific)
 
-                      if not description:
-                          missing_descriptions += 1
+                  except Exception as error:
+                      errors += 1
+                      print("API ERROR:", str(error))
 
-                      try:
-                          start = parse(programme["start"])
-                          stop = parse(programme["stop"])
-                          duration = (stop - start).total_seconds() / 60
-                      except (KeyError, ValueError, TypeError):
-                          continue
+                  finally:
+                      time.sleep(1)
 
-                      if duration <= 0:
-                          continue
+              print("\nCOMBINED IPTV-ORG RESULTS")
 
-                      durations.append(duration)
+              continuous, horizon = report(combined)
+              original, _ = coverage(baseline)
 
-                      if duration >= 120:
-                          long_programmes += 1
+              results.append((
+                  name, original, continuous, horizon
+              ))
 
-                      print("-" * 50)
-                      print("Start:", local(start))
-                      print("End:", local(stop))
-                      print("Duration (minutes):", round(duration, 1))
-                      print("Title:", title or "[MISSING]")
-                      print("Episode:", episode_name or "[NONE]")
-                      print("Description:", description[:180] or "[MISSING]")
+          print("\n" + "=" * 65)
+          print("FINAL COMPARISON - SPECIFIC PROGRAMMING")
 
-                  print("\nMETADATA QUALITY SUMMARY")
-                  print("Distinct titles:", len(titles))
-                  print("Missing titles:", missing_titles)
-                  print("Missing descriptions:", missing_descriptions)
-                  print("Programmes of 120+ minutes:", long_programmes)
+          for name, original, continuous, horizon in results:
+              print(
+                  name,
+                  "| Original:", original, "h",
+                  "| IPTV-org continuous:", continuous, "h",
+                  "| IPTV-org horizon:", horizon, "h"
+              )
 
-                  if durations:
-                      print("Shortest (minutes):", round(min(durations), 1))
-                      print("Longest (minutes):", round(max(durations), 1))
-                      print("Average (minutes):",
-                            round(sum(durations) / len(durations), 1))
-
-                  intervals = set()
-
-                  for programme in programmes:
-                      try:
-                          start = parse(programme["start"])
-                          stop = parse(programme["stop"])
-                          if stop > start:
-                              intervals.add((start, stop))
-                      except (KeyError, ValueError, TypeError):
-                          continue
-
-                  intervals = sorted(intervals)
-
-                  print("Programmes received:", len(programmes))
-                  print("Valid intervals:", len(intervals))
-
-                  if not intervals:
-                      print("NO PROGRAMMING AVAILABLE")
-                      continue
-
-                  first = min(s for s, e in intervals)
-                  last = max(e for s, e in intervals)
-
-                  print("First programme:", local(first))
-                  print("Last programme ends:", local(last))
-                  print("Total span (hours):", hours(last - first))
-                  print("Future horizon (hours):",
-                        max(0, hours(last - now)))
-
-                  cursor = now
-                  gaps = []
-                  continuous_end = now
-                  continuous = True
-
-                  for start, stop in intervals:
-                      if stop <= now or start >= end:
-                          continue
-
-                      start = max(start, now)
-                      stop = min(stop, end)
-
-                      if start > cursor:
-                          gaps.append((cursor, start))
-                          continuous = False
-
-                      cursor = max(cursor, stop)
-
-                      if continuous:
-                          continuous_end = cursor
-
-                  print("Continuous future coverage (hours):",
-                        hours(continuous_end - now))
-                  print("Internal gaps:", len(gaps))
-
-                  for a, b in gaps:
-                      print("Gap:", local(a), "to", local(b))
-
-                  print("Uncovered time at end (hours):",
-                        max(0, hours(end - cursor)))
-
-                  if continuous_end > now:
-                      success += 1
-
-              except Exception as error:
-                  print("API ERROR:", str(error))
-
-              finally:
-                  time.sleep(2)
-
-          print("\n" + "=" * 60)
-          print("Channels with continuous future EPG:", success, "/ 5")
+          print("Request errors:", errors)
           print("TEST COMPLETED - NO EPG FILES MODIFIED")
 
-          if success == 0:
+          if errors == len(channels) * 4:
               raise SystemExit(1)
           PY
