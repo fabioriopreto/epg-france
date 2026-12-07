@@ -1,0 +1,162 @@
+name: Test EPG Pluto TV - 72 heures
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+
+    steps:
+      - name: Test Pluto TV API
+        run: |
+          python3 - <<'PY'
+          import json
+          import time
+          import urllib.request
+          import urllib.parse
+          from datetime import datetime, timedelta, timezone
+
+          channels = {
+              "Animaux": "60925a44f0350600075a1fdc",
+              "Aventure": "611e7811eb9daf000764cbfd",
+              "French Collection": "62f3e0522443200008c567d7",
+              "Histoire": "611e771e2f5f180007002224",
+              "Voyages & Saveurs": "680291e38e1ff89c2427aefd",
+          }
+
+          now = datetime.now(timezone.utc)
+          end = now + timedelta(hours=72)
+          brasilia = timezone(timedelta(hours=-3))
+
+          def iso(dt):
+              return dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+          def parse(dt):
+              return datetime.fromisoformat(dt.replace("Z", "+00:00"))
+
+          def local(dt):
+              return dt.astimezone(brasilia).strftime("%d/%m/%Y %H:%M:%S")
+
+          def hours(delta):
+              return round(delta.total_seconds() / 3600, 2)
+
+          print("PLUTO TV FRANCE - EPG TEST")
+          print("Requested duration: 72 hours")
+          print("Test time (Brasilia):", local(now))
+          print("Requested end:", local(end))
+
+          success = 0
+
+          for name, channel_id in channels.items():
+              print("\n" + "=" * 60)
+              print("CHANNEL:", name)
+              print("ID:", channel_id)
+
+              params = urllib.parse.urlencode({
+                  "start": iso(now),
+                  "stop": iso(end),
+              })
+
+              url = (
+                  "https://api.pluto.tv/v2/channels/"
+                  + channel_id + "?" + params
+              )
+
+              try:
+                  request = urllib.request.Request(
+                      url,
+                      headers={
+                          "User-Agent": "EPG-France-Test/1.0",
+                          "Accept": "application/json",
+                      },
+                  )
+
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      data = json.load(response)
+
+                  if not isinstance(data, dict):
+                      print("Unexpected API response.")
+                      continue
+
+                  programmes = data.get("timelines", [])
+
+                  intervals = set()
+
+                  for programme in programmes:
+                      try:
+                          start = parse(programme["start"])
+                          stop = parse(programme["stop"])
+                          if stop > start:
+                              intervals.add((start, stop))
+                      except (KeyError, ValueError, TypeError):
+                          continue
+
+                  intervals = sorted(intervals)
+
+                  print("Programmes received:", len(programmes))
+                  print("Valid intervals:", len(intervals))
+
+                  if not intervals:
+                      print("NO PROGRAMMING AVAILABLE")
+                      continue
+
+                  first = min(s for s, e in intervals)
+                  last = max(e for s, e in intervals)
+
+                  print("First programme:", local(first))
+                  print("Last programme ends:", local(last))
+                  print("Total span (hours):", hours(last - first))
+                  print("Future horizon (hours):",
+                        max(0, hours(last - now)))
+
+                  cursor = now
+                  gaps = []
+                  continuous_end = now
+                  continuous = True
+
+                  for start, stop in intervals:
+                      if stop <= now or start >= end:
+                          continue
+
+                      start = max(start, now)
+                      stop = min(stop, end)
+
+                      if start > cursor:
+                          gaps.append((cursor, start))
+                          continuous = False
+
+                      cursor = max(cursor, stop)
+
+                      if continuous:
+                          continuous_end = cursor
+
+                  print("Continuous future coverage (hours):",
+                        hours(continuous_end - now))
+                  print("Internal gaps:", len(gaps))
+
+                  for a, b in gaps:
+                      print("Gap:", local(a), "to", local(b))
+
+                  print("Uncovered time at end (hours):",
+                        max(0, hours(end - cursor)))
+
+                  if continuous_end > now:
+                      success += 1
+
+              except Exception as error:
+                  print("API ERROR:", str(error))
+
+              finally:
+                  time.sleep(2)
+
+          print("\n" + "=" * 60)
+          print("Channels with continuous future EPG:", success, "/ 5")
+          print("TEST COMPLETED - NO EPG FILES MODIFIED")
+
+          if success == 0:
+              raise SystemExit(1)
+          PY
